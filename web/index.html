@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Convert a Claude skill from a GitHub link or zip into a skill the Gemini web app accepts. Runs in your browser.">
+<title>Geminify a skill</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="band">
+  <h1>Turn a Claude skill into a Gemini skill</h1>
+  <p>Paste a GitHub link and download a zip you can upload to Gemini.</p>
+  <form id="form">
+    <label for="link">Link to a public repository, a skill folder or a SKILL.md</label>
+    <div class="row">
+      <input id="link" type="text" inputmode="url" autocomplete="off" spellcheck="false" required placeholder="https://github.com/owner/repo">
+      <button id="go">Convert</button>
+    </div>
+  </form>
+  <p class="or">Private repository or a file on your computer?
+    <label class="file" for="file">Choose a .zip or .skill file</label>
+    <input id="file" type="file" accept=".zip,.skill"></p>
+  <p id="status" role="status"></p>
+  <p id="error" role="alert"></p>
+</header>
+
+<main>
+  <section id="choose" class="band" hidden>
+    <h2>Choose a skill</h2>
+    <p>Gemini takes one skill per upload.</p>
+    <ul id="skills"></ul>
+  </section>
+
+  <section id="result" class="band" hidden>
+    <div class="row head">
+      <h2 id="name" tabindex="-1"></h2>
+      <button id="download"></button>
+    </div>
+    <p id="verdict"></p>
+    <div id="report"></div>
+
+    <div id="rewrite">
+      <h3>Rewrite what only works in Claude</h3>
+      <ol>
+        <li>Copy the prompt and paste it into Gemini or another assistant.
+          <button id="copy" class="quiet" type="button">Copy prompt</button></li>
+        <li>Paste the rewritten text over the file below, then check it.</li>
+        <li>Download the zip again.</li>
+      </ol>
+      <div class="row">
+        <label for="which">File</label>
+        <select id="which"></select>
+        <button id="save" class="quiet" type="button">Save and check</button>
+      </div>
+      <label for="text" class="hidden">File contents</label>
+      <textarea id="text" rows="18" spellcheck="false"></textarea>
+    </div>
+  </section>
+
+  <section class="band">
+    <h2>Upload it to Gemini</h2>
+    <ol>
+      <li>Open <a href="https://gemini.google.com">gemini.google.com</a> and click <b>Customize</b>, then <b>Skills</b>.</li>
+      <li>Click <b>Create</b>, then <b>Upload</b>, and choose the zip.</li>
+      <li>Review the skill, click <b>Create</b> and try it with a real request.</li>
+    </ol>
+    <p>Some skills cannot work in Gemini even after a clean upload, such as those that run commands on your computer or use the internet from a script. Upload only skills you trust, and check that their license lets you change and share them.</p>
+  </section>
+</main>
+
+<footer class="band">
+  <p>The conversion runs in your browser. Links are fetched from GitHub, and zip files never leave your device.</p>
+  <p><a href="https://github.com/adamsundana/geminify-skill">Source code and command line version</a>. Not affiliated with Google or Anthropic.</p>
+</footer>
+</body>
+</html>

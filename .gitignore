@@ -11,3 +11,4 @@ uv.lock
 .env.*
 !.env.example
 .DS_Store
+/_site/

@@ -9,7 +9,13 @@ Claude and Gemini both use `SKILL.md`, but Gemini refuses uploads that contain u
 
 This is an independent project. It is not affiliated with Google or Anthropic.
 
-## Convert a skill
+## Convert in the browser
+
+Open **https://adamsundana.github.io/geminify-skill/**, paste a GitHub link and download the zip. Nothing to install. The page can also open a `.zip` or `.skill` file, and it prepares a prompt you can give to Gemini to rewrite the parts that depend on Claude's tools.
+
+The conversion runs in your browser with [Pyodide](https://pyodide.org), using the same script as the command below.
+
+## Convert on the command line
 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed, nothing else needs setting up:
 
@@ -24,7 +30,16 @@ pip install git+https://github.com/adamsundana/geminify-skill
 geminify convert path/to/my-skill
 ```
 
-The input can be a skill folder, a `SKILL.md` file, a `.skill` file or a `.zip`. Your original stays unchanged. The result goes to `gemini-skills/`:
+The input can be a skill folder, a `SKILL.md` file, a `.skill` file, a `.zip` or a link to a public GitHub repository:
+
+```sh
+geminify convert https://github.com/owner/repo
+geminify convert https://github.com/owner/repo/tree/main/skills/my-skill
+```
+
+If a repository holds several skills, the command lists a link to each one. Pick one, or add `--all`. For a private repository, use **Code > Download ZIP** on GitHub and convert that file.
+
+Your original stays unchanged. The result goes to `gemini-skills/`:
 
 ```text
 gemini-skills/
@@ -104,6 +119,15 @@ The exit code is `0` when the result meets the upload rules, `1` when something 
 ```sh
 uv run pytest
 ```
+
+To try the web page locally:
+
+```sh
+uv run python web/build.py
+python -m http.server -d _site
+```
+
+Pushing to `main` publishes it. This needs **Settings > Pages > Source** set to **GitHub Actions** once.
 
 If Google changes its rules, the limits and file types are at the top of [`geminify.py`](skills/geminify-skill/scripts/geminify.py). Bug reports are most useful with the `SKILL.md` that failed and the message Gemini showed.
 
