@@ -28,7 +28,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import yaml
 
@@ -182,6 +182,16 @@ def read_folder(folder: Path, skip: Optional[Path] = None) -> Source:
     return source
 
 
+def skill_roots(paths: Iterable[str]) -> List[str]:
+    """Return the folders that hold a SKILL.md, leaving out skills nested in another skill."""
+    roots: List[str] = []
+    found = {posixpath.dirname(rel) for rel in paths if is_skill_md(posixpath.basename(rel))}
+    for root in sorted(found, key=lambda r: (len(r), r)):
+        if not any(r == "" or root.startswith(r + "/") for r in roots):
+            roots.append(root)
+    return roots
+
+
 def read_archive(path: Path, inside: str = "") -> List[Source]:
     """Read every skill in a zip or .skill file, without unpacking anything to disk.
 
@@ -208,13 +218,8 @@ def read_archive(path: Path, inside: str = "") -> List[Source]:
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
         raise GeminifyError(f"cannot read {path.name} as a zip archive: {exc}") from exc
 
-    roots: List[str] = []
-    found = {posixpath.dirname(rel) for rel in files if is_skill_md(posixpath.basename(rel))}
-    for root in sorted(found, key=lambda r: (len(r), r)):
-        if not any(r == "" or root.startswith(r + "/") for r in roots):
-            roots.append(root)
     sources = []
-    for root in roots:
+    for root in skill_roots(files):
         prefix = root + "/" if root else ""
         subset = {rel[len(prefix):]: data for rel, data in files.items() if rel.startswith(prefix)}
         skipped = [rel[len(prefix):] for rel in links if rel.startswith(prefix)]
