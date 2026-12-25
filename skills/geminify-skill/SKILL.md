@@ -1,6 +1,6 @@
 ---
 name: geminify-skill
-description: Converts Claude skills (SKILL.md folders, .skill or .zip files) into skills the Gemini web app accepts, then rewrites Claude-only instructions so they work in Gemini. Use when the user wants to convert, port, migrate or upload a Claude skill to Gemini, or fix a skill that Gemini refuses to upload.
+description: Converts Claude skills (SKILL.md folders, .skill or .zip files, GitHub links) into skills the Gemini web app accepts, then rewrites Claude-only instructions so they work in Gemini. Use when the user wants to convert, port, migrate or upload a Claude skill to Gemini, or fix a skill that Gemini refuses to upload.
 license: MIT
 ---
 
@@ -18,7 +18,7 @@ uv run scripts/geminify.py convert <path-to-skill> -o <output-folder>
 
 Without `uv`, run `python -m pip install PyYAML` once and replace `uv run` with `python`.
 
-- The input can be a skill folder, a `SKILL.md`, a `.skill` or a `.zip`. The original is never changed.
+- The input can be a skill folder, a `SKILL.md`, a `.skill`, a `.zip` or a link to a public GitHub repository or a folder in it. The original is never changed.
 - If the script lists several skills, ask the user which one they want, or add `--all`.
 - If the output already exists, ask before using `--force`. It deletes earlier edits.
 

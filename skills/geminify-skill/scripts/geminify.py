@@ -12,13 +12,19 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import http.client
 import io
 import os
 import posixpath
 import re
 import shutil
+import stat
 import sys
+import tempfile
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,6 +113,13 @@ class Source:
     fallback_name: str
     files: Files
     links: List[str] = field(default_factory=list)
+    root: str = ""  # where the skill sits inside its archive
+
+
+@dataclass
+class GitHubLink:
+    repo: str  # "owner/name"
+    rest: List[str] = field(default_factory=list)  # branch, tag or commit, then the path
 
 
 # Reading
@@ -169,12 +182,18 @@ def read_folder(folder: Path, skip: Optional[Path] = None) -> Source:
     return source
 
 
-def read_archive(path: Path) -> List[Source]:
-    """Read every skill in a zip or .skill file, without unpacking anything to disk."""
+def read_archive(path: Path, inside: str = "") -> List[Source]:
+    """Read every skill in a zip or .skill file, without unpacking anything to disk.
+
+    With `inside`, only that folder of the archive is read.
+    """
     files: Files = {}
+    links: List[str] = []
     try:
         with zipfile.ZipFile(path) as archive:
             entries = [e for e in archive.infolist() if not e.is_dir()]
+            if inside:
+                entries = [e for e in entries if e.filename.startswith(inside + "/")]
             if sum(e.file_size for e in entries) > INPUT_LIMIT:
                 raise GeminifyError(f"{path.name} unpacks to more than 500 MB")
             for entry in entries:
@@ -182,7 +201,9 @@ def read_archive(path: Path) -> List[Source]:
                 parts = rel.split("/")
                 if ":" in rel or any(p in ("", ".", "..") for p in parts):
                     raise GeminifyError(f"{path.name} contains an unsafe path: {entry.filename}")
-                if "__MACOSX" not in parts:
+                if stat.S_ISLNK(entry.external_attr >> 16):
+                    links.append(rel)
+                elif "__MACOSX" not in parts:
                     files[rel] = archive.read(entry)
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
         raise GeminifyError(f"cannot read {path.name} as a zip archive: {exc}") from exc
@@ -196,15 +217,102 @@ def read_archive(path: Path) -> List[Source]:
     for root in roots:
         prefix = root + "/" if root else ""
         subset = {rel[len(prefix):]: data for rel, data in files.items() if rel.startswith(prefix)}
-        sources.append(Source(posixpath.basename(root) or path.stem, subset))
+        skipped = [rel[len(prefix):] for rel in links if rel.startswith(prefix)]
+        sources.append(Source(posixpath.basename(root) or path.stem, subset, skipped, root))
     return sources
 
 
-def load(path: Path, convert_all: bool, skip: Path) -> Iterator[Source]:
-    if not path.exists():
+def parse_github(value: str) -> Optional[GitHubLink]:
+    """Return the parts of a GitHub link, or None when the input is a local path."""
+    if re.match(r"(?i)(?:www\.)?github\.com/", value) and not Path(value).exists():
+        value = "https://" + value
+    if not re.match(r"(?i)https?://", value):
+        return None
+    url = urllib.parse.urlsplit(value)
+    parts = [urllib.parse.unquote(p) for p in url.path.split("/") if p]
+    if url.netloc.lower() not in ("github.com", "www.github.com") or len(parts) < 2:
+        raise GeminifyError(f"not a link to a GitHub repository: {value}")
+    owner, name, *rest = parts
+    if name.endswith(".git"):
+        name = name[: -len(".git")]
+    if not all(re.fullmatch(r"[\w.-]+", p) and p.strip(".") for p in (owner, name)):
+        raise GeminifyError(f"not a link to a GitHub repository: {value}")
+    link = GitHubLink(f"{owner}/{name}")
+    if not rest:
+        return link
+    kind, rest = rest[0], rest[1:]
+    if kind == "blob" and len(rest) > 1 and is_skill_md(rest[-1]):
+        rest = rest[:-1]
+    elif kind != "tree" or not rest:
+        raise GeminifyError("link to a repository, a folder in it or a SKILL.md file, not to another GitHub page")
+    if any(p in (".", "..") for p in rest):
+        raise GeminifyError(f"not a link to a GitHub repository: {value}")
+    link.rest = rest
+    return link
+
+
+def download(url: str, target: Path) -> bool:
+    """Save a URL to a file. Return False when it does not exist."""
+    request = urllib.request.Request(url, headers={"User-Agent": "geminify"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as output:
+            total = 0
+            for chunk in iter(lambda: response.read(1024 * 1024), b""):
+                total += len(chunk)
+                if total > INPUT_LIMIT:
+                    raise GeminifyError("the repository is larger than 500 MB; download only the skill folder")
+                output.write(chunk)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise GeminifyError(f"GitHub refused the download: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise GeminifyError(
+            f"cannot download from GitHub: {exc}. You can also use Code > Download ZIP on GitHub and convert that file"
+        ) from exc
+    return True
+
+
+def read_github(link: GitHubLink) -> Tuple[List[Source], List[str]]:
+    """Download a repository and read its skills. Also return a link to each skill."""
+    base = f"https://github.com/{link.repo}"
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "repository.zip"
+        # A branch name can contain slashes, so the link does not show where the path starts.
+        for size in range(1, max(len(link.rest), 1) + 1):
+            ref = "/".join(link.rest[:size]) or "HEAD"
+            if download(f"{base}/archive/{urllib.parse.quote(ref)}.zip", path):
+                break
+        else:
+            raise GeminifyError(
+                f"{base} was not found, or the branch in the link does not exist. If the repository is private, "
+                "use Code > Download ZIP on GitHub and convert that file"
+            )
+        folder = "/".join(link.rest[size:])
+        try:
+            with zipfile.ZipFile(path) as archive:
+                top = next(iter(archive.namelist()), "").split("/")[0]
+        except zipfile.BadZipFile as exc:
+            raise GeminifyError(f"GitHub did not return a zip archive for {base}") from exc
+        sources = read_archive(path, f"{top}/{folder}".rstrip("/"))
+    labels = []
+    for source in sources:
+        inner = source.root[len(top) + 1:]
+        if not inner:
+            source.fallback_name = link.repo.split("/")[1]
+        labels.append(f"{base}/tree/{urllib.parse.quote(f'{ref}/{inner}'.rstrip('/'))}")
+    return sources, labels
+
+
+def load(given: str, convert_all: bool, skip: Path) -> Iterator[Source]:
+    path, link = Path(given).expanduser(), parse_github(given)
+    if not link and not path.exists():
         raise GeminifyError(f"no such file or folder: {path}")
     loaders: List[Callable[[], Source]]
-    if path.is_file():
+    if link:
+        sources, labels = read_github(link)
+        loaders = [lambda s=s: s for s in sources]
+    elif path.is_file():
         if path.suffix.lower() in MARKDOWN:
             named = path.resolve().parent.name if is_skill_md(path.name) else path.stem
             yield Source(named, {"SKILL.md": path.read_bytes()})
@@ -219,7 +327,7 @@ def load(path: Path, convert_all: bool, skip: Path) -> Iterator[Source]:
         labels = [str(f) for f in folders]
         loaders = [lambda f=f: read_folder(f, skip) for f in folders]
     if not labels:
-        raise GeminifyError(f"no SKILL.md found in {path}")
+        raise GeminifyError(f"no SKILL.md found in {given}")
     if len(labels) > 1 and not convert_all:
         names = "\n".join(f"  {label}" for label in labels)
         raise GeminifyError(
@@ -797,12 +905,13 @@ def zip_bytes(files: Files) -> bytes:
 
 
 def write(
-    out: Path, name: str, files: Files, original: Path, force: bool, with_zip: bool
+    out: Path, name: str, files: Files, original: Optional[Path], force: bool, with_zip: bool
 ) -> Tuple[Path, Optional[Path]]:
     folder, archive = out / name, out / f"{name}.zip"
-    source, target = original.resolve(), folder.resolve()
-    if source in (target, archive.resolve()) or target in source.parents:
-        raise GeminifyError(f"the output would replace the original at {original}; choose another folder with -o")
+    if original:
+        source, target = original.resolve(), folder.resolve()
+        if source in (target, archive.resolve()) or target in source.parents:
+            raise GeminifyError(f"the output would replace the original at {original}; choose another folder with -o")
     existing = [p for p in (folder, archive) if p.exists()]
     if existing and not force:
         raise GeminifyError(f"{existing[0]} already exists; use --force to replace it")
@@ -841,15 +950,16 @@ def show(title: str, report: Report) -> None:
 def run_convert(args: argparse.Namespace) -> int:
     if args.name and args.all:
         raise GeminifyError("--name works with a single skill, not with --all")
-    out, path = Path(args.output).expanduser(), Path(args.input).expanduser()
+    out = Path(args.output).expanduser()
+    original = None if parse_github(args.input) else Path(args.input).expanduser()
     failed = False
     done = set()
-    for source in load(path, args.all, out.resolve()):
+    for source in load(args.input, args.all, out.resolve()):
         try:
             name, files, report = convert(source, args.name, args.exclude)
             if name in done:
                 raise GeminifyError(f"another skill is already named {name}; convert this one alone with --name")
-            folder, archive = write(out, name, files, path, args.force, not report.errors)
+            folder, archive = write(out, name, files, original, args.force, not report.errors)
         except GeminifyError as exc:
             if not args.all:
                 raise
@@ -911,8 +1021,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    command = commands.add_parser("convert", help="convert a skill folder, SKILL.md, .skill or .zip")
-    command.add_argument("input", help="skill folder, SKILL.md, .skill or .zip")
+    command = commands.add_parser("convert", help="convert a skill folder, SKILL.md, .skill, .zip or GitHub link")
+    command.add_argument("input", help="skill folder, SKILL.md, .skill, .zip or GitHub link")
     command.add_argument("-o", "--output", default="gemini-skills", help="output folder (default: gemini-skills)")
     command.add_argument("--name", help="use this skill name instead of the original")
     command.add_argument("--all", action="store_true", help="convert every skill found in the input")

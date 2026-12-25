@@ -24,7 +24,16 @@ pip install git+https://github.com/adamsundana/geminify-skill
 geminify convert path/to/my-skill
 ```
 
-The input can be a skill folder, a `SKILL.md` file, a `.skill` file or a `.zip`. Your original stays unchanged. The result goes to `gemini-skills/`:
+The input can be a skill folder, a `SKILL.md` file, a `.skill` file, a `.zip` or a link to a public GitHub repository:
+
+```sh
+geminify convert https://github.com/owner/repo
+geminify convert https://github.com/owner/repo/tree/main/skills/my-skill
+```
+
+If a repository holds several skills, the command lists a link to each one. Pick one, or add `--all`. For a private repository, use **Code > Download ZIP** on GitHub and convert that file.
+
+Your original stays unchanged. The result goes to `gemini-skills/`:
 
 ```text
 gemini-skills/

@@ -1,4 +1,5 @@
 import os
+import urllib.error
 import zipfile
 
 import pytest
@@ -260,3 +261,83 @@ def test_links_are_not_followed(tmp_path):
     source = make_skill(tmp_path / "in")
     (source / "link.txt").symlink_to(secret)
     assert set(geminify.read_folder(source).files) == {"SKILL.md"}
+
+
+# GitHub links
+
+
+@pytest.fixture
+def github(monkeypatch, tmp_path):
+    """Serve a fake repository whose only branch is "feature/x", which HEAD points to."""
+    requested = []
+
+    def serve(files, symlinks=()):
+        archive = tmp_path / "served.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("repo-feature-x/", "")
+            for rel, text in files.items():
+                z.writestr(f"repo-feature-x/{rel}", text)
+            for rel in symlinks:
+                info = zipfile.ZipInfo(f"repo-feature-x/{rel}")
+                info.create_system = 3
+                info.external_attr = 0o120000 << 16
+                z.writestr(info, "../target")
+
+        def urlopen(request, timeout):
+            requested.append(request.full_url)
+            if request.full_url.endswith(("/archive/HEAD.zip", "/archive/feature/x.zip")):
+                return archive.open("rb")
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+
+        monkeypatch.setattr(geminify.urllib.request, "urlopen", urlopen)
+        monkeypatch.chdir(tmp_path)
+        return requested
+
+    return serve
+
+
+@pytest.mark.parametrize("url", ["https://github.com/o/repo", "github.com/o/repo.git", "https://github.com/o/repo/?tab=readme"])
+def test_converts_a_repository_link(github, tmp_path, url):
+    requested = github({"SKILL.md": "# Write haiku\n\nThree lines.\n"})
+    assert main(["convert", url]) == 0
+    assert requested == ["https://github.com/o/repo/archive/HEAD.zip"]
+    assert (tmp_path / "gemini-skills" / "repo.zip").exists()
+
+
+@pytest.mark.parametrize("url", ["tree/feature/x/skills/one", "blob/feature/x/skills/one/SKILL.md"])
+def test_folder_link_with_a_slash_in_the_branch(github, tmp_path, url):
+    github({"skills/one/SKILL.md": skill(name="one"), "skills/one-more/SKILL.md": skill(name="one-more")})
+    assert main(["convert", f"https://github.com/o/repo/{url}"]) == 0
+    assert sorted(p.name for p in (tmp_path / "gemini-skills").iterdir()) == ["one", "one.zip"]
+
+
+def test_repository_with_several_skills_lists_links(github, tmp_path, capsys):
+    github({"skills/one/SKILL.md": skill(name="one"), "skills/my two/SKILL.md": skill(name="two")})
+    assert main(["convert", "https://github.com/o/repo"]) == 2
+    error = capsys.readouterr().err
+    assert "https://github.com/o/repo/tree/HEAD/skills/one\n" in error
+    assert "https://github.com/o/repo/tree/HEAD/skills/my%20two" in error
+    assert main(["convert", "https://github.com/o/repo/tree/HEAD/skills/my%20two"]) == 0
+    assert main(["convert", "https://github.com/o/repo", "--all", "--force"]) == 0
+
+
+def test_symlinks_in_archives_are_left_out(github, tmp_path):
+    github({"SKILL.md": skill()}, symlinks=["notes.md"])
+    assert main(["convert", "https://github.com/o/repo"]) == 0
+    assert not (tmp_path / "gemini-skills" / "demo" / "notes.md").exists()
+
+
+@pytest.mark.parametrize(
+    "url, message",
+    [
+        ("https://github.com/o/repo/tree/missing", "was not found"),
+        ("https://github.com/o/repo/tree/HEAD/missing", "no SKILL.md found"),
+        ("https://github.com/o/repo/issues/1", "not to another GitHub page"),
+        ("https://github.com/o", "not a link to a GitHub repository"),
+        ("https://example.com/o/repo", "not a link to a GitHub repository"),
+    ],
+)
+def test_bad_links_explain_the_problem(github, capsys, url, message):
+    github({"SKILL.md": skill()})
+    assert main(["convert", url]) == 2
+    assert message in capsys.readouterr().err
